@@ -1,0 +1,30 @@
+# CI for this repository itself: lint the workflow files so the recipe we
+# ship to callers is always valid YAML and valid GitHub Actions syntax.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint workflows
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: yamllint
+        run: |
+          pipx install yamllint
+          yamllint --strict .github/ examples/ .yamllint
+
+      - name: actionlint
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint -color

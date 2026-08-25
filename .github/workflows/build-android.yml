@@ -1,0 +1,300 @@
+# Reusable Expo Android build workflow ("the toaster").
+#
+# This workflow contains no app code and builds nothing by itself. Callers
+# reference it from their own repository; the build then runs on THEIR runner,
+# with THEIR minutes, THEIR secrets, and THEIR artifacts. This repo never sees
+# caller code or tokens — isolation is enforced by GitHub's reusable-workflow
+# model, not by policy.
+#
+# Contract: this workflow NEVER modifies files in the caller's project.
+
+name: Build Expo Android (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        description: eas.json build profile to use
+        required: false
+        type: string
+        default: preview
+      node-version:
+        description: Node.js version passed to actions/setup-node
+        required: false
+        type: string
+        default: "20"
+      package-manager:
+        description: "npm | yarn | pnpm | auto (detect from lockfile)"
+        required: false
+        type: string
+        default: auto
+      run-typecheck:
+        description: Run `tsc --noEmit` (only if a tsconfig.json exists)
+        required: false
+        type: boolean
+        default: true
+      run-doctor:
+        description: Run `npx expo-doctor` before building
+        required: false
+        type: boolean
+        default: false
+      artifact-name:
+        description: Base name for the uploaded artifact and output file
+        required: false
+        type: string
+        default: app-release
+      output-ext:
+        description: >-
+          "apk" or "aab". Must match what the selected eas.json profile
+          actually produces (android.buildType).
+        required: false
+        type: string
+        default: apk
+      create-release:
+        description: Attach the build output to a GitHub Release
+        required: false
+        type: boolean
+        default: false
+      working-directory:
+        description: Directory containing the Expo app (for monorepos)
+        required: false
+        type: string
+        default: "."
+      retention-days:
+        description: How long to keep the uploaded artifact
+        required: false
+        type: number
+        default: 7
+    secrets:
+      EXPO_TOKEN:
+        description: >-
+          Expo access token (expo.dev -> Account settings -> Access tokens).
+          Needed so eas-cli can fetch your Android keystore and remote
+          versionCode. A free Expo account is sufficient.
+        required: true
+
+jobs:
+  build:
+    name: Build Android (${{ inputs.profile }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      app-version: ${{ steps.version.outputs.version }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v4
+
+      - name: Preflight checks
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          PROFILE: ${{ inputs.profile }}
+          OUTPUT_EXT: ${{ inputs.output-ext }}
+          PM_INPUT: ${{ inputs.package-manager }}
+          WD: ${{ inputs.working-directory }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+
+          if [ -z "$EXPO_TOKEN" ]; then
+            fail "The EXPO_TOKEN secret is missing or empty. Create a token at expo.dev -> Account settings -> Access tokens, add it as a repository secret named EXPO_TOKEN, and pass it through in your caller file under 'secrets:' (see the caller examples in the toaster repo)."
+          fi
+
+          if [ ! -f package.json ]; then
+            fail "No package.json found in '$WD'. If your app lives in a subdirectory, set the 'working-directory' input."
+          fi
+
+          if [ ! -f eas.json ]; then
+            fail "No eas.json found in '$WD'. Run 'npx eas init' (or 'npx eas build:configure') in your project and commit eas.json."
+          fi
+
+          if ! jq empty eas.json 2>/dev/null; then
+            fail "eas.json is not valid JSON. Fix the syntax and try again."
+          fi
+
+          if ! jq -e --arg p "$PROFILE" '.build[$p]' eas.json >/dev/null; then
+            available="$(jq -r '.build | keys | join(", ")' eas.json 2>/dev/null || echo "none")"
+            fail "Build profile '$PROFILE' does not exist in eas.json. Available profiles: $available"
+          fi
+
+          case "$OUTPUT_EXT" in
+            apk|aab) ;;
+            *) fail "The 'output-ext' input must be 'apk' or 'aab', got '$OUTPUT_EXT'." ;;
+          esac
+
+          case "$PM_INPUT" in
+            auto|npm|yarn|pnpm) ;;
+            *) fail "The 'package-manager' input must be 'auto', 'npm', 'yarn', or 'pnpm', got '$PM_INPUT'." ;;
+          esac
+
+      - name: Detect package manager
+        id: pm
+        env:
+          PM_INPUT: ${{ inputs.package-manager }}
+          WD: ${{ inputs.working-directory }}
+        run: |
+          if [ "$PM_INPUT" = "auto" ]; then
+            if [ -f pnpm-lock.yaml ]; then
+              manager=pnpm
+            elif [ -f yarn.lock ]; then
+              manager=yarn
+            elif [ -f package-lock.json ]; then
+              manager=npm
+            else
+              echo "::error::No lockfile found in '$WD' (looked for package-lock.json, yarn.lock, pnpm-lock.yaml). Commit your lockfile, or set the 'package-manager' input explicitly."
+              exit 1
+            fi
+          else
+            manager="$PM_INPUT"
+          fi
+
+          case "$manager" in
+            npm)  lockfile=package-lock.json ;;
+            yarn) lockfile=yarn.lock ;;
+            pnpm) lockfile=pnpm-lock.yaml ;;
+          esac
+
+          if [ ! -f "$lockfile" ]; then
+            echo "::error::package-manager is '$manager' but '$lockfile' was not found in '$WD'. Commit the lockfile so installs are reproducible."
+            exit 1
+          fi
+
+          echo "Using package manager: $manager"
+          echo "manager=$manager" >> "$GITHUB_OUTPUT"
+          echo "lockfile=${WD%/}/$lockfile" >> "$GITHUB_OUTPUT"
+
+      # pnpm must exist before setup-node so its cache resolution
+      # (`pnpm store path`) works.
+      - name: Set up pnpm
+        if: steps.pm.outputs.manager == 'pnpm'
+        run: npm install -g pnpm
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: ${{ steps.pm.outputs.manager }}
+          cache-dependency-path: ${{ steps.pm.outputs.lockfile }}
+
+      # Respect the caller's "packageManager" field (Yarn Berry projects).
+      - name: Enable Corepack for Yarn
+        if: steps.pm.outputs.manager == 'yarn'
+        run: corepack enable
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install dependencies
+        env:
+          MANAGER: ${{ steps.pm.outputs.manager }}
+        run: |
+          case "$MANAGER" in
+            npm)
+              npm ci
+              ;;
+            yarn)
+              yarn_major="$(yarn --version | cut -d. -f1)"
+              if [ "$yarn_major" = "1" ]; then
+                yarn install --frozen-lockfile
+              else
+                yarn install --immutable
+              fi
+              ;;
+            pnpm)
+              pnpm install --frozen-lockfile
+              ;;
+          esac
+
+      - name: Type-check
+        if: inputs.run-typecheck
+        run: |
+          if [ -f tsconfig.json ]; then
+            npx tsc --noEmit
+          else
+            echo "No tsconfig.json found — skipping type-check."
+          fi
+
+      - name: Expo Doctor
+        if: inputs.run-doctor
+        run: npx expo-doctor
+
+      - name: Install EAS CLI
+        run: npm install -g eas-cli
+
+      - name: Read app version
+        id: version
+        run: |
+          version=""
+          if [ -f app.json ]; then
+            version="$(jq -r '.expo.version // .version // empty' app.json 2>/dev/null || true)"
+          fi
+          if [ -z "$version" ]; then
+            version="0.0.0"
+            echo "Could not read a version from app.json (dynamic app.config.js/ts?) — using $version for release tagging."
+          fi
+          echo "App version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android (eas build --local)
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          NODE_OPTIONS: --max_old_space_size=4096
+          PROFILE: ${{ inputs.profile }}
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+          OUTPUT_EXT: ${{ inputs.output-ext }}
+        run: |
+          eas build \
+            --platform android \
+            --profile "$PROFILE" \
+            --local \
+            --non-interactive \
+            --output="./${ARTIFACT_NAME}.${OUTPUT_EXT}"
+
+      - name: Verify build output
+        env:
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+          OUTPUT_EXT: ${{ inputs.output-ext }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          out="./${ARTIFACT_NAME}.${OUTPUT_EXT}"
+          if [ ! -f "$out" ]; then
+            echo "::error::Expected build output '$out' was not produced. Check that the '$PROFILE' profile in eas.json builds the format you asked for: android.buildType 'apk' -> output-ext 'apk', an app-bundle profile -> output-ext 'aab'."
+            exit 1
+          fi
+          ls -lh "$out"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.working-directory }}/${{ inputs.artifact-name }}.${{ inputs.output-ext }}
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: error
+
+  # Separate job so `contents: write` is only ever requested when the caller
+  # opts into creating a release.
+  release:
+    name: Create GitHub Release
+    if: inputs.create-release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build.outputs.app-version }}-build.${{ github.run_number }}
+          name: v${{ needs.build.outputs.app-version }} (build ${{ github.run_number }})
+          generate_release_notes: true
+          files: ${{ inputs.artifact-name }}.${{ inputs.output-ext }}

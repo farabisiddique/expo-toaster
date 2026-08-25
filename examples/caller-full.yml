@@ -1,0 +1,50 @@
+# Full example: every input overridden, plus a release-enabled variant.
+# Copy into YOUR app repository as .github/workflows/build.yml and replace
+# OWNER/REPO with the GitHub path of the toaster repository.
+#
+# Pipeline shape:
+#   - pull requests        -> plain build (artifact only, no release)
+#   - push to main / manual -> build AND attach the output to a GitHub Release
+
+name: Build Android
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  # Plain build on pull requests — every input shown with an explicit value.
+  build-pr:
+    if: github.event_name == 'pull_request'
+    uses: OWNER/REPO/.github/workflows/build-android.yml@v1
+    with:
+      profile: preview            # eas.json build profile
+      node-version: "22"          # any version setup-node accepts
+      package-manager: pnpm       # auto | npm | yarn | pnpm
+      run-typecheck: true         # npx tsc --noEmit (skipped if no tsconfig.json)
+      run-doctor: true            # npx expo-doctor before building
+      artifact-name: my-app       # artifact + output file base name
+      output-ext: apk             # apk | aab — must match the profile's buildType
+      create-release: false
+      working-directory: apps/mobile  # monorepo support; "." for repo root
+      retention-days: 14          # artifact retention
+    secrets:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+
+  # Release-enabled variant on main / manual runs.
+  # NOTE: create-release needs `contents: write`. New repos default the
+  # GITHUB_TOKEN to read-only, so grant it here in the caller job.
+  build-release:
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    uses: OWNER/REPO/.github/workflows/build-android.yml@v1
+    with:
+      profile: production
+      artifact-name: my-app
+      output-ext: apk
+      create-release: true
+    secrets:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}

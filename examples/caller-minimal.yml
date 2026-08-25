@@ -1,0 +1,17 @@
+# Copy this file into YOUR app repository as .github/workflows/build.yml
+# Replace OWNER/REPO with the GitHub path of the toaster repository.
+# Prerequisite: add an EXPO_TOKEN secret to your repo
+# (Settings -> Secrets and variables -> Actions).
+
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    uses: OWNER/REPO/.github/workflows/build-android.yml@v1
+    secrets:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
