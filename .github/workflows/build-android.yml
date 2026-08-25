@@ -189,6 +189,20 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Caches are scoped per caller repository by GitHub, so there is no
+      # cross-tenant sharing. The key tracks the caller's lockfile (native
+      # dependency versions change when JS dependencies change); restore-keys
+      # lets a stale cache still warm up Gradle.
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Install dependencies
         env:
           MANAGER: ${{ steps.pm.outputs.manager }}
@@ -276,15 +290,18 @@ jobs:
           retention-days: ${{ inputs.retention-days }}
           if-no-files-found: error
 
-  # Separate job so `contents: write` is only ever requested when the caller
-  # opts into creating a release.
+  # NOTE: this job deliberately declares NO `permissions:` block. GitHub
+  # validates a nested job's declared permissions against the caller's grant
+  # even when the job is condition-skipped, so declaring `contents: write`
+  # here would break EVERY caller with a default read-only token — including
+  # ones that never enable create-release. Instead the job inherits the
+  # caller's grant; callers enabling create-release must set
+  # `permissions: contents: write` on their calling job.
   release:
     name: Create GitHub Release
     if: inputs.create-release
     needs: build
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - name: Download build artifact
         uses: actions/download-artifact@v4
@@ -298,3 +315,8 @@ jobs:
           name: v${{ needs.build.outputs.app-version }} (build ${{ github.run_number }})
           generate_release_notes: true
           files: ${{ inputs.artifact-name }}.${{ inputs.output-ext }}
+
+      - name: Explain release failure
+        if: failure()
+        run: |
+          echo "::error::Creating the GitHub Release failed. Most common cause: a read-only workflow token. Add 'permissions: contents: write' to the CALLING job in your workflow file (see the toaster repo's caller examples); the grant is harmless when create-release is false."

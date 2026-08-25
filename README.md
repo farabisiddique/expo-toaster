@@ -26,8 +26,9 @@ This is a [reusable workflow](https://docs.github.com/en/actions/using-workflows
 - This workflow **never modifies your project files**. No rewriting of
   `package.json` `"main"`, no overwriting `metro.config.js` — custom entry
   points and custom Metro configs keep working.
-- Minimal permissions: `contents: read` for the build; `contents: write` is
-  requested only in the optional release job.
+- Minimal permissions: the build job runs with `contents: read`. The optional
+  release job inherits only what **you** grant on your calling job
+  (`contents: write` is needed there when `create-release: true`).
 
 Because you reference a tag (`@v1`) instead of copy-pasting YAML, fixes and
 improvements ship to you centrally — your caller file never goes stale.
@@ -46,8 +47,7 @@ improvements ship to you centrally — your caller file never goes stale.
      stays in your Expo account; this repo never touches it.
 3. **Add the caller file.** Copy
    [`examples/caller-minimal.yml`](examples/caller-minimal.yml) into your app
-   repo as `.github/workflows/build.yml`, replacing `OWNER/REPO` with this
-   repository's path:
+   repo as `.github/workflows/build.yml`:
 
    ```yaml
    name: Build Android APK
@@ -59,7 +59,9 @@ improvements ship to you centrally — your caller file never goes stale.
 
    jobs:
      build:
-       uses: OWNER/REPO/.github/workflows/build-android.yml@v1
+       permissions:
+         contents: write  # required for create-release: true; harmless otherwise
+       uses: farabisiddique/expo-toaster/.github/workflows/build-android.yml@v1
        secrets:
          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
    ```
@@ -130,9 +132,10 @@ All inputs are optional and have sane defaults.
   build time; this is the standard managed-credentials flow. Fully
   Expo-independent signing (local keystore in GitHub secrets) is not covered
   here.
-- **Builds take ~10–15 minutes** (cold Gradle, full prebuild). EAS cloud
-  builds on paid tiers can be faster; local caching improves repeat builds
-  only modestly.
+- **A cold build takes ~10–15 minutes** (full prebuild, Gradle downloading
+  the world). Dependency and Gradle caches are kept between runs in your
+  repo, which speeds up repeat builds, but don't expect CI to match a warm
+  local machine. EAS cloud builds on paid tiers can be faster.
 - The GitHub-hosted runner is a shared 4-core machine — very large apps may
   build slowly.
 
@@ -156,14 +159,45 @@ plugin: `org.gradle.jvmargs=-Xmx4096m`.
 `android.buildType` doesn't match `output-ext` (e.g. profile builds an
 app-bundle but `output-ext` is `apk`). Align the two.
 
-**Release job fails with a 403** — grant `permissions: contents: write` in
-your caller job (new repos default the `GITHUB_TOKEN` to read-only). See
+**"The nested job 'release' is requesting 'contents: write', but is only
+allowed 'contents: read'"** — i.e.:
+
+> Error calling workflow '.../build-android.yml@v1'. The nested job 'release'
+> is requesting 'contents: write', but is only allowed 'contents: read'.
+
+You are calling a pre-fix version of this workflow (the release job used to
+declare `contents: write`, which GitHub validates against your grant even when
+the job is skipped). Re-run so `@v1` resolves to the current tag, and add to
+your calling job:
+
+```yaml
+permissions:
+  contents: write  # required for create-release: true; harmless otherwise
+```
+
+**"error parsing called workflow ... workflow was not found"** — the `uses:`
+path is wrong or unreachable. Check, in order: the path is exactly
+`farabisiddique/expo-toaster/.github/workflows/build-android.yml@v1` (a
+copied placeholder like `OWNER/REPO/...` causes exactly this error); the ref
+after `@` exists (`v1` is a tag on this repo — `@main` also resolves but is
+unsupported, see Versioning); and the workflow repo is accessible (this repo
+is public; if you fork it privately, your org must allow access to it under
+Settings → Actions).
+
+**Release job fails with a 403 at runtime** — same cause as the nested-job
+error above: your calling job's `GITHUB_TOKEN` is read-only (the default on
+new repos). Grant `permissions: contents: write` on the calling job. See
 [`examples/caller-full.yml`](examples/caller-full.yml).
 
 ## Versioning policy
 
-- **Pin `@v1`** in your caller file. The `v1` tag only ever moves to
-  backward-compatible fixes and improvements.
+- **Pin `@v1`** in your caller file. `v1` is a **moving major tag** (the same
+  scheme `actions/checkout@v4` uses): it is re-pointed to each
+  backward-compatible fix and improvement, so pinned callers receive fixes
+  automatically.
+- Each release also gets an **immutable** tag — `v1.0.0`, `v1.0.1`, … — that
+  never moves. Pin one of those instead if you want byte-identical behavior
+  forever.
 - Breaking changes (renamed inputs, changed defaults) will ship as `v2` with
   migration notes — your `@v1` caller keeps working.
 - **Never pin `@main`** — it may break under you at any time.
