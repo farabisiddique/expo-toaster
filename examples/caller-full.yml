@@ -1,6 +1,10 @@
 # Full example: every input overridden, plus a release-enabled variant.
 # Copy into YOUR app repository as .github/workflows/build.yml.
 #
+# Prerequisites are the same as for caller-minimal.yml: `eas init`, a committed
+# eas.json + lockfile, a keystore created once via
+# `eas credentials --platform android`, and an EXPO_TOKEN secret.
+#
 # Pipeline shape:
 #   - pull requests        -> plain build (artifact only, no release)
 #   - push to main / manual -> build AND attach the output to a GitHub Release

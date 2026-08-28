@@ -107,7 +107,16 @@ jobs:
           fi
 
           if [ ! -f eas.json ]; then
-            fail "No eas.json found in '$WD'. Run 'npx eas init' (or 'npx eas build:configure') in your project and commit eas.json."
+            fail "No eas.json found in '$WD'. Run 'eas build:configure' in your project (after 'eas init') and commit eas.json. See the Prerequisites section of the toaster README."
+          fi
+
+          # Non-interactive eas-cli cannot link a project, so the projectId must
+          # already be committed. Only checkable for static app.json; dynamic
+          # app.config.js/ts may set it at runtime, so skip in that case.
+          if [ -f app.json ] && ! ls app.config.js app.config.ts app.config.mjs app.config.cjs >/dev/null 2>&1; then
+            if ! jq -e '.expo.extra.eas.projectId // .extra.eas.projectId // empty' app.json >/dev/null 2>&1; then
+              fail "app.json has no extra.eas.projectId, so the app is not linked to an EAS project. Run 'eas init' locally once, commit the projectId it writes into app.json, and push. See the Prerequisites section of the toaster README."
+            fi
           fi
 
           if ! jq empty eas.json 2>/dev/null; then
@@ -255,6 +264,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Build Android (eas build --local)
+        id: build
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           NODE_OPTIONS: --max_old_space_size=4096
@@ -262,12 +272,39 @@ jobs:
           ARTIFACT_NAME: ${{ inputs.artifact-name }}
           OUTPUT_EXT: ${{ inputs.output-ext }}
         run: |
+          # Tee the log so the failure-explainer step below can pattern-match
+          # known first-run mistakes. The build's own exit code is preserved.
+          set -o pipefail
           eas build \
             --platform android \
             --profile "$PROFILE" \
             --local \
             --non-interactive \
-            --output="./${ARTIFACT_NAME}.${OUTPUT_EXT}"
+            --output="./${ARTIFACT_NAME}.${OUTPUT_EXT}" 2>&1 | tee "$RUNNER_TEMP/eas-build.log"
+
+      # Translate the most common eas-cli failures into the prerequisite step
+      # the caller skipped. Only runs when the build step itself failed.
+      - name: Explain build failure
+        if: failure() && steps.build.outcome == 'failure'
+        run: |
+          log="$RUNNER_TEMP/eas-build.log"
+          [ -f "$log" ] || exit 0
+
+          if grep -qiE "Generating a new Keystore is not supported|Keystore.*non-interactive|credentials.*non-interactive" "$log"; then
+            echo "::error::No Android keystore exists in your Expo account for this app, and non-interactive eas-cli cannot create one. Run 'eas credentials --platform android' locally once (Keystore -> Set up a new keystore), then re-run. See the toaster README's Prerequisites."
+          fi
+
+          if grep -qiE "eas init|projectId|EAS project not configured|not configured for EAS" "$log"; then
+            echo "::error::The app is not linked to an EAS project. Run 'eas init' locally, commit the projectId it writes into app.json / app.config.*, and push. See the Prerequisites section of the toaster README."
+          fi
+
+          if grep -qiE "must be logged in|not authorized|unauthorized|status code 40[13]|Invalid token|does not have (access|permission)" "$log"; then
+            echo "::error::eas-cli could not authenticate. Check that EXPO_TOKEN is a valid access token from the SAME Expo account (or organization) that owns the EAS project — run 'eas whoami' locally to see which account that is."
+          fi
+
+          if grep -qiE "appVersionSource" "$log"; then
+            echo "::warning::eas.json has no 'cli.appVersionSource'. Add '\"cli\": { \"appVersionSource\": \"local\" }' (or \"remote\") to eas.json to silence this and pin the behavior."
+          fi
 
       - name: Verify build output
         env:

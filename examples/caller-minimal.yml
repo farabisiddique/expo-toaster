@@ -1,6 +1,13 @@
 # Copy this file into YOUR app repository as .github/workflows/build.yml
-# Prerequisite: add an EXPO_TOKEN secret to your repo
-# (Settings -> Secrets and variables -> Actions).
+#
+# Prerequisites (see the README's "Prerequisites" section for details):
+#   1. Run `eas init` locally and commit the projectId it writes.
+#   2. Commit an eas.json with the profile you build (default: "preview").
+#   3. Run `eas credentials --platform android` once to create your keystore
+#      (the CI build is non-interactive and cannot generate one).
+#   4. Commit your lockfile.
+#   5. Add an EXPO_TOKEN secret to this repo
+#      (Settings -> Secrets and variables -> Actions).
 
 name: Build Android APK
 

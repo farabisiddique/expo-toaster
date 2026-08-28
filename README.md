@@ -33,18 +33,87 @@ This is a [reusable workflow](https://docs.github.com/en/actions/using-workflows
 Because you reference a tag (`@v1`) instead of copy-pasting YAML, fixes and
 improvements ship to you centrally — your caller file never goes stale.
 
+## Prerequisites (one-time, on your machine)
+
+The build runs `eas build --local --non-interactive` on the runner. In
+non-interactive mode `eas-cli` **cannot create anything it is missing** — it
+can't link a new EAS project, and it can't generate a signing keystore. Those
+two things have to exist in your Expo account before the first CI build, so do
+this once locally. Every step is free.
+
+1. **Create a free Expo account** at [expo.dev](https://expo.dev) and log in
+   from your terminal:
+
+   ```sh
+   npm install -g eas-cli
+   eas login
+   ```
+
+2. **Link your app to an EAS project.** In your app directory:
+
+   ```sh
+   eas init
+   ```
+
+   This creates the project on expo.dev and writes `extra.eas.projectId` into
+   your `app.json` / `app.config.js`. Commit that change.
+
+3. **Create `eas.json`** with the profile(s) you want to build. Either run
+   `eas build:configure`, or commit this minimal file:
+
+   ```json
+   {
+     "cli": { "appVersionSource": "local" },
+     "build": {
+       "preview": {
+         "android": { "buildType": "apk" },
+         "distribution": "internal"
+       },
+       "production": {
+         "android": { "buildType": "app-bundle" }
+       }
+     }
+   }
+   ```
+
+   `preview` produces an installable **APK** (what most people want for
+   testing); `production` produces an **AAB** for the Play Store.
+
+4. **Generate your Android keystore once, interactively.** Run:
+
+   ```sh
+   eas credentials --platform android
+   ```
+
+   choose your build profile (e.g. `preview`) → **Keystore: Manage everything
+   needed to build your project** → **Set up a new keystore**, and accept the
+   defaults. `eas-cli` generates the keystore and stores it in your Expo
+   account. (Alternatively, one interactive `eas build --platform android
+   --profile preview` — cloud or `--local` — creates it the same way.) Skipping
+   this step is the #1 cause of a failed first CI build — see Troubleshooting.
+
+5. **Commit your lockfile** (`package-lock.json`, `yarn.lock`, or
+   `pnpm-lock.yaml`). The runner installs with a frozen lockfile and fails
+   without one.
+
+Check: your repo now contains `app.json` (or `app.config.*`) with a
+`projectId`, `eas.json`, and a lockfile — and `eas credentials --platform
+android` shows a keystore for your profile.
+
 ## Setup in 3 steps
 
 1. **Push your Expo app repo to GitHub** (public repo = unlimited free build
    minutes; private also works, see the cost table).
-2. **Add your Expo token as a secret.** You need a **free** Expo account:
+2. **Add your Expo token as a secret.** From the same Expo account you used
+   above:
    - Go to [expo.dev](https://expo.dev) → log in → **Account settings** →
      **Access tokens** → **Create token** (any name, e.g. `github-actions`).
    - In your app repo: **Settings → Secrets and variables → Actions →
      New repository secret**, name it `EXPO_TOKEN`, paste the token.
-   - Why it's needed: during the build, `eas-cli` fetches your Android signing
-     keystore and remote `versionCode` from your Expo account. The keystore
-     stays in your Expo account; this repo never touches it.
+   - Why it's needed: during the build, `eas-cli` authenticates as you to
+     fetch the Android keystore you created in the prerequisites (and the
+     remote `versionCode`, if you use `"appVersionSource": "remote"`). The
+     keystore stays in your Expo account; this repo never touches it.
 3. **Add the caller file.** Copy
    [`examples/caller-minimal.yml`](examples/caller-minimal.yml) into your app
    repo as `.github/workflows/build.yml`:
@@ -67,7 +136,9 @@ improvements ship to you centrally — your caller file never goes stale.
    ```
 
 Push (or hit **Run workflow**), wait ~10–15 minutes, and download your APK from
-the run's **Artifacts** section.
+the run's **Artifacts** section (it's a zip containing `app-release.apk`).
+Install it on a device with `adb install app-release.apk`, or copy it over and
+open it — Android will ask to allow installs from unknown sources.
 
 ## Inputs
 
@@ -90,31 +161,18 @@ All inputs are optional and have sane defaults.
 
 ## Requirements
 
-- An Expo / React Native project with an **`eas.json`** committed, containing
-  the profile you build with. Minimal example for an installable APK:
+Everything from [Prerequisites](#prerequisites-one-time-on-your-machine),
+plus:
 
-  ```json
-  {
-    "build": {
-      "preview": {
-        "android": { "buildType": "apk" },
-        "distribution": "internal"
-      },
-      "production": {
-        "android": { "buildType": "app-bundle" }
-      }
-    }
-  }
-  ```
-
-  The profile's output format must match `output-ext`:
+- The profile's output format must match `output-ext`:
   `"buildType": "apk"` → `output-ext: apk`; an app-bundle profile →
   `output-ext: aab`.
-- A committed lockfile (`package-lock.json`, `yarn.lock`, or
-  `pnpm-lock.yaml`) — installs run with a frozen lockfile.
-- A free Expo account and an `EXPO_TOKEN` secret.
-- **Config plugins and local native modules work.** `--local` runs the full
-  `expo prebuild` pipeline on the runner, same as EAS cloud.
+- **Managed (Expo Go / dev-client) and bare projects both work.** `--local`
+  runs the full `expo prebuild` pipeline on the runner, same as EAS cloud, so
+  config plugins and local native modules are fine. If you have a committed
+  `android/` directory it is used as-is.
+- Your app must not need anything only a paid Expo plan provides — it
+  doesn't; keystore storage and `eas init` are on the free tier.
 
 ## What does it cost?
 
@@ -149,6 +207,22 @@ profiles that were found.
 repo, is named differently, or your caller file doesn't pass it through
 (`secrets: EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}`). Note: secrets are not
 available to workflows run from forks' pull requests.
+
+**"Generating a new Keystore is not supported in --non-interactive mode"** —
+your Expo account has no Android keystore for this app yet. Run
+`eas credentials --platform android` locally once (prerequisite step 4) to
+create it, then re-run the workflow. The workflow can't do this for you:
+non-interactive `eas-cli` will never create credentials.
+
+**"EAS project not configured" / "Run eas init" / no `projectId`** — the app
+isn't linked to an EAS project. Run `eas init` locally, commit the
+`extra.eas.projectId` it writes into `app.json` / `app.config.*`, and push.
+The preflight step catches the `app.json` case before the build starts.
+
+**"You must be logged in" / "Not authorized" from eas-cli** — the
+`EXPO_TOKEN` belongs to a different Expo account (or organization) than the
+one that owns the EAS project. Create the token from the account shown by
+`eas whoami` in the directory where you ran `eas init`.
 
 **Out-of-memory / Gradle daemon killed** — the build already sets
 `NODE_OPTIONS=--max_old_space_size=4096`. If Gradle itself runs out of memory,
